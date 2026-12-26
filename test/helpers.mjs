@@ -12,7 +12,7 @@ export const FAKE_DSH = fileURLToPath(new URL('./fake-dsh.mjs', import.meta.url)
 export const IS_WINDOWS = process.platform === 'win32'
 
 /** Variables of the developer's shell that would change what dsho does. */
-const LEAKY = /^(DSHO_|DSH_|XDG_CACHE_HOME$|CLAUDE_CONFIG_DIR$|CODEX_HOME$|DEEPSEEK_API_KEY$|OPENROUTER_API_KEY$|FAKE_DSH_)/
+const LEAKY = /^(DSHO_|DSH_|XDG_CACHE_HOME$|CLAUDE_CONFIG_DIR$|CODEX_HOME$|[A-Z][A-Z0-9_]*_API_KEY$|FAKE_DSH_)/
 
 export function cleanEnv(extra = {}) {
   const env = {}

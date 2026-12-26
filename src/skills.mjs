@@ -2,7 +2,7 @@
 // harnesses look for skills. The canonical copy goes to ~/.agents/skills (the
 // open Agent Skills location, also read by OpenCode); Claude Code, Codex and Pi
 // get a symlink to it when their config folder exists.
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -48,7 +48,7 @@ export function installSkill({ agents, copy = false } = {}) {
   if (kind === 'foreign') {
     throw new DshoError(`${canonical} exists and was not installed by dsh-cli`, 1, 'move it away, then run dsho skill install again')
   }
-  if (kind === 'link') rmSync(canonical)
+  if (kind === 'link') unlinkSync(canonical)
   if (kind === 'ours') rmSync(canonical, { recursive: true, force: true })
   mkdirSync(agentsSkillsDir(), { recursive: true })
   cpSync(BUNDLED, canonical, { recursive: true })
@@ -68,7 +68,7 @@ export function installSkill({ agents, copy = false } = {}) {
       rows.push({ agent: t.agent, path: target, action: 'skipped (a different skill with this name exists)' })
       continue
     }
-    if (existing === 'link') rmSync(target)
+    if (existing === 'link') unlinkSync(target)
     if (existing === 'ours') rmSync(target, { recursive: true, force: true })
     mkdirSync(t.dir, { recursive: true })
     if (copy || !linkSkill(canonical, target)) {
@@ -94,6 +94,6 @@ function linkSkill(canonical, target) {
     return false
   }
   if (existsSync(join(target, 'SKILL.md'))) return true
-  rmSync(target)
+  unlinkSync(target)
   return false
 }

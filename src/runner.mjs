@@ -12,6 +12,7 @@ import { createJob, readJobRaw, TERMINAL, updateJob } from './store.mjs'
 import { clearStaleOwnerLock, ownerAlive } from './owner.mjs'
 import { DshoError, nowIso, sleep } from './util.mjs'
 import * as web from './web.mjs'
+import { runSdk } from './sdk-runner.mjs'
 
 const BIN = fileURLToPath(new URL('../bin/dsho.mjs', import.meta.url))
 const KILL_GRACE_MS = 5000
@@ -89,13 +90,14 @@ export function cancelJob(id) {
 }
 
 /**
- * Run a job on its backend: `web` (inside the DSH UI server) or `headless`.
+ * Run a job on its backend: SDK, `web` (inside the DSH UI server) or `headless`.
  * A job that chose the web UI only through `--backend auto` falls back to headless
  * when the UI fails before the task was sent (server gone, incompatible API).
  */
 export async function runJob(id) {
   const job = readJobRaw(id)
   if (!job) throw new DshoError(`Job ${id} not found`, 3)
+  if (job.backend === 'sdk') return runSdk(job, { activeChildren, killGroup, cancelMarker, readTask, writeResult })
   if (job.backend !== 'web') return runHeadless(id)
   const result = await runWeb(id)
   if (result?.fallback && job.backendChoice === 'auto' && !job.resume) {

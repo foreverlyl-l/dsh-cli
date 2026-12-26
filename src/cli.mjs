@@ -21,6 +21,7 @@ import { cancelBatch, runBatch } from './supervisor.mjs'
 import { DEPTHS, MATERIAL_KINDS, materialsPrompt, researchPrompt, TEMPLATES, workdirHeader, workspaceAgentsMd } from './templates.mjs'
 import { DshoError, excerpt, expandHome, fmtDuration, parseDuration, sleep, slug } from './util.mjs'
 import * as web from './web.mjs'
+import { listInteractions, pendingInteractionCount, resolveInteraction } from './interactions.mjs'
 
 const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
 const CAPTURE_PY = fileURLToPath(new URL('../capture/capture.py', import.meta.url))
@@ -66,22 +67,25 @@ const RUN_OPTS = {
   'max-wait': { type: 'string' },
   backend: { type: 'string', short: 'b' },
   access: { type: 'string' },
+  supervise: { type: 'boolean' },
 }
 
-const BACKENDS = ['auto', 'web', 'headless']
+const BACKENDS = ['auto', 'web', 'headless', 'sdk']
 
 /**
  * Backend for new jobs. auto: the DSH web UI when it is running (live and grouped
  * there), else headless; an auto web job falls back to headless when the UI fails
- * before the task is sent. --access needs headless: the web API cannot set a
+ * before the task is sent. --access works with SDK or headless. The web API cannot set a
  * session's permission preset.
  */
 async function resolveBackend(values) {
   const choice = values.backend ?? cfg('backend') ?? 'auto'
   if (!BACKENDS.includes(choice)) throw new DshoError(`--backend must be one of ${BACKENDS.join(', ')}`, 2)
   const access = resolveAccess(values.access ?? cfg('access'))
+  if (values.supervise && values.backend && !['auto', 'sdk'].includes(choice)) throw new DshoError('--supervise requires the sdk backend', 2)
+  if (values.supervise || choice === 'sdk') return { backend: 'sdk', backendChoice: 'sdk', access: access ?? 'workspace-write' }
   if (access && values.access && choice === 'web') {
-    throw new DshoError('--access works with headless jobs only; the DSH web UI keeps the permission preset chosen there', 2, 'drop -b web, or set the preset in the UI')
+    throw new DshoError('--access works with headless and SDK jobs only; the DSH web UI keeps the permission preset chosen there', 2, 'drop -b web, or set the preset in the UI')
   }
   if (choice === 'headless' || (access && values.access)) return { backend: 'headless', backendChoice: choice, access }
   const up = await web.available()
@@ -92,6 +96,8 @@ async function resolveBackend(values) {
 const backendLine = (backend, cwd, width = 11) =>
   backend === 'web'
     ? `  ${'DSH UI:'.padEnd(width)}live at ${web.baseUrl()}, workspace "${basename(cwd)}"`
+    : backend === 'sdk'
+      ? `  ${'Backend:'.padEnd(width)}supervised SDK session; use dsho interactions to answer it`
     : `  ${'Backend:'.padEnd(width)}headless (DSH web UI not reachable; the session shows up as "Ungrouped" there)`
 
 function parse(argv, options) {
@@ -213,6 +219,9 @@ function jobView(job) {
     exitCode: job.exitCode,
     error: job.error,
     resultFile: existsSync(join(jobDir(job.id), 'result.md')) ? join(jobDir(job.id), 'result.md') : null,
+    access: job.access ?? null,
+    approvalMode: job.approvalMode ?? null,
+    pendingInteractions: pendingInteractionCount(job.id),
     eventsFile: join(jobDir(job.id), 'events.jsonl'),
   }
 }
@@ -227,13 +236,14 @@ function jobDetailText(job) {
   ]
   if (job.outDir && job.outDir !== job.cwd) lines.push(`  Folder:    ${job.outDir}`)
   lines.push(
-    `  Backend:   ${job.backend === 'web' ? `web, live in the DSH UI${job.web?.workspaceTitle ? ` (workspace "${job.web.workspaceTitle}")` : ''}` : 'headless'}`,
+    `  Backend:   ${job.backend === 'web' ? `web, live in the DSH UI${job.web?.workspaceTitle ? ` (workspace "${job.web.workspaceTitle}")` : ''}` : job.backend === 'sdk' ? 'supervised SDK session' : 'headless'}`,
     `  Session:   ${job.sessionId ?? '-'}`,
     `  Model:     ${modelLabel(job)}`,
     `  Runtime:   ${fmtDuration(jobDuration(job))} (created ${clock(job.createdAt)}${job.startedAt ? `, started ${clock(job.startedAt)}` : ''}${job.endedAt ? `, ended ${clock(job.endedAt)}` : ''})`,
     `  Progress:  ${p.steps ?? 0} steps, ${p.toolCalls ?? 0} tool calls${p.lastTool ? `, last ${p.lastTool}` : ''}${p.lastActivityAt && ACTIVE.has(job.status) ? `, active ${ago(p.lastActivityAt)}` : ''}`,
     `  Tokens:    in ${kTokens(u.inputTokens)}, out ${kTokens(u.outputTokens)}, cache ${kTokens(u.cacheReadTokens)}`,
   )
+  if (job.backend === 'sdk' && pendingInteractionCount(job.id)) lines.push('  Input:     dsho interactions ' + job.id + ' --pending --json')
   if (job.batch) lines.push(`  Batch:     ${job.batch} (#${job.index})`)
   if (job.parent) lines.push(`  Follows:   ${job.parent}`)
   if (job.error) lines.push(`  Error:     ${excerpt(job.error, 300)}`)
@@ -259,7 +269,7 @@ function batchText({ batch, jobs, summary }) {
   if (c.running) parts.push(`${c.running} running`)
   if (c.queued) parts.push(`${c.queued} queued`)
   for (const k of ['failed', 'timeout', 'cancelled', 'lost']) if (c[k]) parts.push(`${c[k]} ${k}`)
-  const backend = jobs[0]?.backend === 'web' ? `web UI workspace "${jobs[0].web?.workspaceTitle ?? basename(batch.root)}"` : 'headless'
+  const backend = jobs[0]?.backend === 'web' ? `web UI workspace "${jobs[0].web?.workspaceTitle ?? basename(batch.root)}"` : jobs[0]?.backend === 'sdk' ? 'supervised SDK' : 'headless'
   return [
     `Batch ${batch.id}  [${summary.status}]  ${batch.name ?? ''}  ${parts.join(', ')}`,
     `  Root:     ${batch.root}`,
@@ -279,7 +289,7 @@ function refJobs(ref) {
   return listJobs({ batch: ref.id, order: 'index' })
 }
 
-async function waitFor(refs, { timeoutMs, any = false } = {}) {
+async function waitFor(refs, { timeoutMs, any = false, stopOnInput = true } = {}) {
   const deadline = timeoutMs != null ? Date.now() + timeoutMs : Infinity
   const tty = process.stderr.isTTY && !JSON_MODE
   while (true) {
@@ -287,6 +297,10 @@ async function waitFor(refs, { timeoutMs, any = false } = {}) {
     const finished = jobs.filter((j) => TERMINAL.has(j.status))
     const done = any ? finished.length > 0 : finished.length === jobs.length
     if (done) return { jobs, timedOut: false }
+    if (stopOnInput) {
+      const waiting = jobs.find(j => j.backend === 'sdk' && j.status === 'running' && pendingInteractionCount(j.id))
+      if (waiting) return { jobs, timedOut: false, needsInput: waiting.id }
+    }
     if (Date.now() >= deadline) return { jobs, timedOut: true }
     if (tty) process.stderr.write(`\r${finished.length}/${jobs.length} done ...   `)
     await sleep(1000)
@@ -342,14 +356,23 @@ function startBatch({ name, root, parallel, template, tasks, timeoutSec: tSec, m
   return readBatch(batch.id)
 }
 
+function showPending(jobs, id) {
+  const views = jobs.map(jobView)
+  const interactions = jobs.flatMap(job => listInteractions(job.id, { pendingOnly: true }))
+  emit({ needsInput: true, timedOut: false, interactions, jobs: views, ...(views.length === 1 ? { job: views[0] } : {}) },
+    'Input needed. Run dsho interactions ' + id + ' --pending --json')
+  return 4
+}
+
 async function finishStart(ref, values, startedText) {
   if (!values.wait) {
     const data = ref.kind === 'job' ? { job: jobView(readJob(ref.id)) } : { batch: readBatch(ref.id), jobs: listJobs({ batch: ref.id, order: 'index' }).map(jobView) }
     emit(data, startedText)
     return 0
   }
-  const { jobs, timedOut } = await waitFor([ref], { timeoutMs: values['max-wait'] ? parseDuration(values['max-wait']) * 1000 : undefined })
+  const { jobs, timedOut, needsInput } = await waitFor([ref], { timeoutMs: values['max-wait'] ? parseDuration(values['max-wait']) * 1000 : undefined })
   if (process.stderr.isTTY && !JSON_MODE) process.stderr.write('\r')
+  if (needsInput) return showPending(jobs, needsInput)
   const { exitCode } = waitOutcome(jobs, timedOut)
   if (ref.kind === 'job') {
     const job = jobs[0]
@@ -369,9 +392,10 @@ async function finishStart(ref, values, startedText) {
 // -------------------------------------------------------------- commands ----
 
 const BACKEND_HELP = `  -b, --backend <b>     auto (default): inside the running DSH web UI, else headless;
-                        web forces the UI, headless a separate dsh process
-      --access <a>      headless sandbox: read-only, workspace-write or full
-                        (default: the dsh profile's preset; implies headless)`
+                        web forces the UI, headless a separate dsh process, sdk enables supervision
+      --supervise       use the SDK transport so the upper agent can answer questions and approvals
+      --access <a>      sandbox preset: read-only, workspace-write or full
+                        (SDK default: workspace-write. Full disables sandbox approvals)`
 
 const HELP = {
   run: `dsho run <task...|-> [options]
@@ -386,7 +410,7 @@ const HELP = {
   -m, --model <m>       flash, pro, v4-flash, vision or a full model id
       --effort <e>      ${EFFORTS.join(', ')}
   -t, --timeout <dur>   job time limit (default 30m)
-  -w, --wait            block until done and print the answer
+  -w, --wait            wait for completion or a supervisor request (exit 4)
       --max-wait <dur>  with --wait: give up waiting after this long (exit 4)
 ${BACKEND_HELP}`,
   batch: `dsho batch [-f file|-] [--task <t>]... [options]
@@ -396,7 +420,7 @@ ${BACKEND_HELP}`,
       --task <t>        a task inline (repeatable)
   -C, --cwd <root>      batch folder (default: ~/dsh-workspaces/<date>-<name>)
   -p, --parallel <n>    concurrent jobs (default: all, at most 10)
-      --template, --depth, --name, -m, --effort, -t, -w, --max-wait, -b as for run
+      --template, --depth, --name, -m, --effort, -t, -w, --max-wait, -b, --supervise, --access as for run
   In the web UI the batch folder becomes a workspace and every job a named session.`,
   research: `dsho research <question> [<question>...] [options]
   One research job per question, all in parallel. Workers write report.md and sources.json.
@@ -418,7 +442,7 @@ ${BACKEND_HELP}`,
   Lists jobs (newest first) or, with --batches, the batches.`,
   wait: `dsho wait <ref>... [--timeout <dur>] [--any]
   Blocks until all (or with --any the first) are finished.
-  Exit 0 all done, 1 something failed, 4 timeout reached (jobs keep running).`,
+  Exit 0 all done, 1 something failed, 4 timeout reached or input needed (jobs keep running).`,
   result: `dsho result <ref> [--files]
   Final answer of a job; for a batch every answer in order.`,
   logs: `dsho logs <job> [-n N] [-f] [--full] [--raw] [--stderr]
@@ -428,9 +452,14 @@ ${BACKEND_HELP}`,
   continue: `dsho continue <job> <follow-up...|-> [-w] [-t dur] [--max-wait dur] [--access a]
   Continues the job's dsh session with a follow-up task (same folder, same session).
   The sandbox of the job carries over; --access read-only|workspace-write|full changes it
-  for the follow-up (headless jobs).`,
+  for the follow-up (headless and SDK jobs).`,
   cancel: `dsho cancel <ref>
   Cancels a job or every unfinished job of a batch.`,
+  interactions: `dsho interactions <job|batch> [--pending]
+  Lists pending or settled upper-agent interactions.`,
+  approve: `dsho approve <job> <interaction> --decision allow-once|reject|cancel`,
+  answer: `dsho answer <job> <interaction> [--answers <json>|--file <file>]
+  Default input is JSON on stdin. Use {"answers":[{"id":"q","selected":["Label"]}]} or {"cancelled":true}.`,
   collect: `dsho collect <batch> [-o file]
   Writes <root>/INDEX.md (all answers, files, errors) and merges manifest.json and
   sources.json of all jobs.`,
@@ -474,10 +503,12 @@ Start
 
 Watch
   status [ref]           overview or details        ls      list jobs
-  wait <ref>...          block until done           logs    timeline (-f live)
+  wait <ref>...          wait for input or result           logs    timeline (-f live)
   result <ref>           final answer(s)            files   created files
 
 Steer
+  interactions <ref>    list SDK questions and permission requests (--pending)
+  answer <job> <id>     respond to a question      approve <job> <id> --decision allow-once|reject|cancel
   continue <job> <text>  continue the session       cancel  stop jobs
   collect <batch>        write INDEX.md and merge manifests
 
@@ -488,7 +519,7 @@ Tools
   config [set|unset]     persistent settings
   guide                  manual for agents
 
-Backend: when the DSH web UI runs (dsh web / dsho ui start), jobs run there as sessions,
+Use --supervise for interactive SDK workers. By default when the DSH web UI runs (dsh web / dsho ui start), jobs run there as sessions,
 live and with one workspace per batch. Otherwise each job runs in its own headless dsh.
 
 Global: --json (machine readable), -h (help per command)
@@ -525,7 +556,7 @@ async function cmdRun(argv) {
   const job = startJob({ name, title, template, prompt, cwd, outDir: cwd, backend, backendChoice, access, model, effort, timeoutSec: tSec }, text)
   return finishStart({ kind: 'job', id: job.id }, values, () =>
     [
-      `Job ${job.id} started (${backend === 'web' ? 'in the DSH web UI' : `headless, dsh profile ${activeProfile()}`})`,
+      `Job ${job.id} started (${backend === 'web' ? 'in the DSH web UI' : backend === 'sdk' ? 'supervised SDK' : `headless, dsh profile ${activeProfile()}`})`,
       `  Workspace: ${cwd}`,
       backendLine(backend, cwd),
       `  Wait:      dsho wait ${job.id} --timeout 9m`,
@@ -558,7 +589,7 @@ async function batchCommon(values, tasks, { template, defaultName, kind }) {
   const batch = startBatch({ name, root, parallel, template, tasks, timeoutSec: tSec, model, effort, backend, backendChoice, access })
   return finishStart({ kind: 'batch', id: batch.id }, values, () =>
     [
-      `Batch ${batch.id} started: ${tasks.length} jobs, ${parallel} in parallel (${backend === 'web' ? 'in the DSH web UI' : `headless, dsh profile ${activeProfile()}`})`,
+      `Batch ${batch.id} started: ${tasks.length} jobs, ${parallel} in parallel (${backend === 'web' ? 'in the DSH web UI' : backend === 'sdk' ? 'supervised SDK' : `headless, dsh profile ${activeProfile()}`})`,
       `  Root:     ${root}`,
       backendLine(backend, root, 10),
       ...listJobs({ batch: batch.id, order: 'index' }).map((j) => `  ${j.id}  ${j.name}`),
@@ -620,6 +651,44 @@ async function cmdMaterials(argv) {
   return batchCommon(values, tasks, { template: 'materials', defaultName: `material-${slug(brief, 28)}`, kind: 'materials' })
 }
 
+async function cmdInteractions(argv) {
+  const { values, positionals } = parse(argv, { pending: { type: 'boolean' } })
+  if (values.help) return print(HELP.interactions), 0
+  const ref = resolveRef(positionals[0])
+  const items = refJobs(ref).flatMap(job => listInteractions(job.id, { pendingOnly: values.pending }))
+  emit({ interactions: items }, () => items.length ? items.map((item) => `${item.jobId} ${item.id} ${item.status} ${item.type} ${JSON.stringify(item.request)}`).join('\n') : 'No interactions.')
+  return 0
+}
+
+async function cmdApprove(argv) {
+  const { values, positionals } = parse(argv, { decision: { type: 'string' } })
+  if (values.help) return print(HELP.approve), 0
+  const ref = resolveRef(positionals[0])
+  if (ref.kind !== 'job') throw new DshoError('approve needs a job', 2)
+  if (positionals.length !== 2) throw new DshoError(HELP.approve, 2)
+  const decision = values.decision
+  if (!['allow-once', 'reject', 'cancel'].includes(decision)) throw new DshoError('--decision must be allow-once, reject or cancel', 2)
+  const item = resolveInteraction(ref.id, positionals[1], 'approval', { outcome: decision === 'allow-once' ? 'allowed-once' : decision === 'reject' ? 'rejected' : 'cancelled' })
+  emit({ interaction: item }, `Interaction ${item.id} ${item.response.outcome}`)
+  return 0
+}
+
+async function cmdAnswer(argv) {
+  const { values, positionals } = parse(argv, { answers: { type: 'string' }, file: { type: 'string', short: 'f' } })
+  if (values.help) return print(HELP.answer), 0
+  const ref = resolveRef(positionals[0])
+  if (ref.kind !== 'job') throw new DshoError('answer needs a job', 2)
+  if (positionals.length !== 2 || (values.file && values.answers)) throw new DshoError(HELP.answer, 2)
+  const raw = (values.file ? readFileSync(resolve(values.file), 'utf8') : values.answers ?? readStdin()).trim()
+  if (!raw.trim()) throw new DshoError('No answer given', 2, 'dsho answer <job> <interaction> --answers JSON')
+  let response
+  try { response = JSON.parse(raw) } catch (err) { throw new DshoError('Invalid answer JSON: ' + err.message, 2) }
+  if (Array.isArray(response)) response = { answers: response }
+  const item = resolveInteraction(ref.id, positionals[1], 'question', response)
+  emit({ interaction: item }, `Interaction ${item.id} answered`)
+  return 0
+}
+
 async function cmdStatus(argv) {
   const { values, positionals } = parse(argv, {})
   if (values.help) return print(HELP.status), 0
@@ -639,8 +708,10 @@ async function cmdStatus(argv) {
   const recent = jobs.filter((j) => !ACTIVE.has(j.status)).slice(0, 8)
   const batches = listBatches({ limit: 5 }).map((b) => ({ ...b, summary: summarizeJobs(listJobs({ batch: b.id })) }))
   const uiUp = await web.available()
+  const configured = cfg('backend')
+  const useWeb = configured === 'web' || (uiUp && (!configured || configured === 'auto'))
   emit({ webUi: uiUp ? web.baseUrl() : null, running: running.map(jobView), recent: recent.map(jobView), batches: batches.map((b) => ({ id: b.id, name: b.name, root: b.root, status: b.summary.status, counts: b.summary.counts, createdAt: b.createdAt })) }, () => {
-    const out = [`dsh-cli · ${running.length} active · new jobs run ${uiUp ? `in the DSH web UI ${web.baseUrl()}` : `headless (profile ${activeProfile()})`}`]
+    const out = [`dsh-cli · ${running.length} active · new jobs run ${configured === 'sdk' ? 'with SDK supervision' : useWeb ? `in the DSH web UI ${web.baseUrl()}` : `headless (profile ${activeProfile()})`}`]
     if (running.length) out.push('', 'Active', `  ${JOB_HEADER}`, ...running.map((j) => `  ${jobRow(j)}`))
     if (recent.length) out.push('', 'Recent', `  ${JOB_HEADER}`, ...recent.map((j) => `  ${jobRow(j)}`))
     if (batches.length) {
@@ -676,8 +747,9 @@ async function cmdWait(argv) {
   if (values.help) return print(HELP.wait), 0
   if (!positionals.length) throw new DshoError('wait needs at least one reference', 2)
   const refs = positionals.map(resolveRef)
-  const { jobs, timedOut } = await waitFor(refs, { timeoutMs: values.timeout != null ? parseDuration(values.timeout) * 1000 : undefined, any: values.any })
+  const { jobs, timedOut, needsInput } = await waitFor(refs, { timeoutMs: values.timeout != null ? parseDuration(values.timeout) * 1000 : undefined, any: values.any })
   if (process.stderr.isTTY && !JSON_MODE) process.stderr.write('\r')
+  if (needsInput) return showPending(jobs, needsInput)
   const { exitCode } = waitOutcome(jobs, timedOut)
   emit({ timedOut, summary: summarizeJobs(jobs), jobs: jobs.map((j) => ({ ...jobView(j), result: j.status === 'done' ? jobResult(j.id) : null })) }, () => {
     const lines = [timedOut ? 'Timeout reached, unfinished jobs keep running.' : 'Done.', JOB_HEADER, ...jobs.map(jobRow)]
@@ -780,7 +852,7 @@ async function cmdContinue(argv) {
   if (!prompt) throw new DshoError('No follow-up task given', 2)
   const backend = parent.backend ?? 'headless'
   if (accessOverride && backend === 'web') {
-    throw new DshoError('--access works with headless jobs only; this session lives in the DSH web UI', 2, 'change the permission preset in the UI')
+    throw new DshoError('--access works with headless and SDK jobs only; this session lives in the DSH web UI', 2, 'change the permission preset in the UI')
   }
   if (backend === 'web' && !(await web.available())) {
     throw new DshoError('The session lives in the DSH web UI, which is not reachable right now', 5, 'dsho ui start')
@@ -798,7 +870,7 @@ async function cmdCancel(argv) {
   if (values.help) return print(HELP.cancel), 0
   const ref = resolveRef(positionals[0])
   const n = ref.kind === 'job' ? (cancelJob(ref.id) ? 1 : 0) : cancelBatch(ref.id)
-  const { jobs } = await waitFor([ref], { timeoutMs: 8000 })
+  const { jobs } = await waitFor([ref], { timeoutMs: 8000, stopOnInput: false })
   emit({ cancelled: n, jobs: jobs.map(jobView) }, () => [`${n} job(s) cancelled.`, JOB_HEADER, ...jobs.map(jobRow)].join('\n'))
   return 0
 }
@@ -963,6 +1035,9 @@ const COMMANDS = {
   research: cmdResearch,
   materials: cmdMaterials,
   status: cmdStatus,
+  interactions: cmdInteractions,
+  approve: cmdApprove,
+  answer: cmdAnswer,
   ls: cmdLs,
   list: cmdLs,
   wait: cmdWait,

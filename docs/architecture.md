@@ -34,9 +34,15 @@ SIGTERM or SIGINT to a runner (`__run-job`, `__run-batch`) is a graceful stop: i
 
 An auto-selected web job (`--backend auto`, `backendChoice: "auto"` on the job) that fails before its task reached the UI (server gone, incompatible API) is switched to headless and run again in its own folder; the reason is kept in `fallbackFrom`.
 
+## Supervised SDK backend
+
+Each job owns one child running the sdk profile. Initial access comes from DSH_PERMISSION_MODE. Resume selects the persisted session with permissionMode. The runner listens for requests throughout initialization, prompt admission and session/wait. A messageId only confirms admission. Current runtimes finish after session/wait and a completed root turn. Older runtimes use root turn end and idle, even if they arrive before the receipt. The job deadline covers startup and outstanding calls. The runner closes the transport and reaps the child on exit.
+
+Callbacks are scoped to the root and announced descendants. Session and tool call ids correlate an approval with its arguments. The job directory holds interactions/<id>.json. A per-item directory lock serializes decisions. The CLI validates input before an atomic replacement and the runner validates against its in-memory request before replying. Withdrawal, cancellation and lost owners invalidate pending requests. The runner omits raw SDK frames from logs. The 0.2.0-rc.2 compatibility plugin uses Node IPC for callbacks and keeps stdio dedicated to the SDK.
+
 ## Headless backend
 
-`dsh --profile orchestra --json [--session-id <id>] [--permission-mode <preset>] --approval-policy never -` in the job folder, task on stdin. Workers run unattended, so approvals are never asked: an action that needs one is rejected and the model is told so. `--access` maps to the permission preset (`read-only`, `workspace-write`, `danger-full-access`); the web API has no unary method to set a session's preset, which is why `--access` implies the headless backend. On Windows, npm's `dsh.cmd` shim is read and its script started with node directly (Node cannot spawn `.cmd` files without a shell). stdout is appended to `events.jsonl` and folded into progress; stderr goes to `stderr.log`. A model override writes a per-job copy of `~/.dsh/settings.yaml` and passes `--patch` with a `settings` row that points at it. `continue` passes `--session-id`, which dsh only accepts from the same working folder.
+`dsh --profile orchestra --json [--session-id <id>] [--permission-mode <preset>] --approval-policy never -` in the job folder, task on stdin. Workers run unattended, so approvals are never asked: an action that needs one is rejected and the model is told so. `--access` maps to the permission preset (`read-only`, `workspace-write`, `danger-full-access`); the web API has no unary method to set a session's preset, which is why `--access` selects headless in auto mode. On Windows, npm's `dsh.cmd` shim is read and its script started with node directly (Node cannot spawn `.cmd` files without a shell). stdout is appended to `events.jsonl` and folded into progress; stderr goes to `stderr.log`. A model override writes a per-job copy of `~/.dsh/settings.yaml` and passes `--patch` with a `settings` row that points at it. `continue` passes `--session-id`, which dsh only accepts from the same working folder.
 
 ## Web UI backend
 

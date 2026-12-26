@@ -273,7 +273,7 @@ export function translate(ev, ctx) {
     }
     case 'tool/result': {
       const parts = d.message?.content ?? []
-      const failed = parts.some((p) => p.isError || p.error)
+      const failed = d.message?.isError || parts.some((p) => p.isError || p.error)
       return [{ type: 'tool_result', callId: d.message?.source?.callId ?? parts[0]?.toolCallId, status: failed ? 'failed' : 'completed', result: toolResultText(parts) }]
     }
     case 'step/end':

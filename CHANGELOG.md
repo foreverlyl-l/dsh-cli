@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## 0.3.0 - 2026-12-26
+
+First independent Quillos release based on nicremo/dsh-cli 0.2.0. Adds supervised SDK jobs, structured answers, one-time approvals, input-aware waits, a legacy Cordis bridge and a DSH Discover skill bundle. Fixes Windows junction refresh and tool result error reporting.
+
 ## [0.2.0] - 2026-11-22
 
 Windows support and compatibility with DeepSeek Harness 0.2.2. Tested on Windows 11 with

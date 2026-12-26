@@ -8,12 +8,12 @@ export const CONFIG_KEYS = {
   dshRepo: { env: 'DSHO_DSH_REPO', help: 'path to a dsh source checkout (wins over dshBin)' },
   dshBin: { env: 'DSHO_DSH_BIN', help: 'path to the dsh executable' },
   webUrl: { env: 'DSHO_WEB_URL', help: 'origin of the DSH web UI, e.g. http://127.0.0.1:3080' },
-  backend: { env: 'DSHO_BACKEND', help: 'auto | web | headless' },
+  backend: { env: 'DSHO_BACKEND', help: 'auto | web | headless | sdk' },
   workspaces: { env: 'DSHO_WORKSPACES', help: 'root folder for new workspaces (default ~/dsh-workspaces)' },
   python: { env: 'DSHO_PYTHON', help: 'python with playwright for dsho capture' },
   provider: { env: 'DSHO_PROVIDER', help: 'model provider route for workers, e.g. openrouter (default: dsh settings, else deepseek-official)' },
   model: { env: 'DSHO_MODEL', help: 'default model for jobs without -m, e.g. v4-flash' },
-  access: { env: 'DSHO_ACCESS', help: 'sandbox for headless workers: read-only | workspace-write | full (default: dsh profile preset)' },
+  access: { env: 'DSHO_ACCESS', help: 'sandbox for headless or SDK workers: read-only | workspace-write | full (default: dsh profile preset)' },
 }
 
 const file = () => join(home(), 'config.json')

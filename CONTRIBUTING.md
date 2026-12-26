@@ -5,7 +5,7 @@ Thanks for helping. Bug reports, ideas and pull requests are welcome.
 ## Setup
 
 ```sh
-git clone https://github.com/nicremo/dsh-cli && cd dsh-cli
+git clone https://github.com/foreverlyl-l/dsh-cli && cd dsh-cli
 npm install
 npm test
 ```
