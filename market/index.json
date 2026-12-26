@@ -1,0 +1,43 @@
+{
+  "format": 1,
+  "title": {
+    "en": "Quillos",
+    "zh": "Quillos 插件市场"
+  },
+  "plugins": [
+    {
+      "name": "dsh-quillos-supervisor",
+      "title": {
+        "en": "Quillos Supervisor",
+        "zh": "Quillos 子智能体监督"
+      },
+      "author": "foreverlyl-l",
+      "description": {
+        "en": "Delegate tasks with dsho, answer worker questions and review one-time permissions from a parent agent.",
+        "zh": "通过 dsho 分派任务，由上位智能体回答选择题，逐次批准或拒绝权限请求。"
+      },
+      "keywords": [
+        "dsho",
+        "supervisor",
+        "approval",
+        "subagent",
+        "quillos"
+      ],
+      "homepage": "https://github.com/foreverlyl-l/dsh-cli#readme",
+      "repository": {
+        "url": "https://github.com/foreverlyl-l/dsh-cli"
+      },
+      "versions": [
+        {
+          "version": "0.3.0",
+          "publishTimestamp": 1798324145,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/foreverlyl-l/dsh-cli",
+            "commit": "12bee5f045564f28dfb936ff708c217eb792fc8a"
+          }
+        }
+      ]
+    }
+  ]
+}
